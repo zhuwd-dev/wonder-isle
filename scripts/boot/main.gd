@@ -2,6 +2,7 @@ extends Control
 
 const GameState = preload("res://scripts/game/game_state.gd")
 const IslandGuidance = preload("res://scripts/game/island_guidance.gd")
+const AnimalInteraction = preload("res://scripts/game/animal_interaction.gd")
 const GroundFocus = preload("res://scripts/visual/ground_focus.gd")
 const SceneArt = preload("res://scripts/visual/scene_art_registry.gd")
 const UI_FONT = preload("res://assets/fonts/NotoSansCJKsc-Regular.otf")
@@ -82,6 +83,7 @@ const HOUSE_POSITION := Vector2(520, 500)
 const HOUSE_INTERACTION_RADIUS := 88.0
 const HOUSE_RECT := Rect2(448, 442, 144, 116)
 const Q012_RABBIT_POSITION := Vector2(592, 226)
+const POND_RIPPLE_OFFSETS := [Vector2(-34, 2), Vector2(30, -8)]
 const RABBIT_HOME_POSITION := Vector2(430, 195)
 const COMPETITION_GATE_POSITION := Vector2(190, 440)
 const COMPETITION_GATE_RADIUS := 72.0
@@ -236,6 +238,7 @@ var watering_animation_remaining := 0.0
 var bridge_repair_remaining := 0.0
 var celebration_remaining := 0.0
 var fox_welcome_remaining := 0.0
+var animal_interaction_cooldowns: Dictionary = {}
 var task_transition_remaining := 0.0
 var task_transition_position := Vector2.ZERO
 var task_transition_text := ""
@@ -392,6 +395,7 @@ func _physics_process(delta: float) -> void:
 	bridge_repair_remaining = maxf(bridge_repair_remaining - delta, 0.0)
 	celebration_remaining = maxf(celebration_remaining - delta, 0.0)
 	fox_welcome_remaining = maxf(fox_welcome_remaining - delta, 0.0)
+	_tick_animal_interaction_cooldowns(delta)
 	task_transition_remaining = maxf(task_transition_remaining - delta, 0.0)
 	pond_ripple_remaining = maxf(pond_ripple_remaining - delta, 0.0)
 	player_is_moving = false
@@ -1199,10 +1203,14 @@ func _update_interact_button() -> void:
 		action_label = "庆祝"
 		action_ready = player_position.distance_to(Q012_RABBIT_POSITION) <= COLLECTION_RADIUS
 		action_tooltip = "靠近兔子，参加小岛庆祝"
-	elif player_position.distance_to(_rabbit_position()) <= COLLECTION_RADIUS:
+	elif not game_state.is_q012_complete() and player_position.distance_to(_rabbit_position()) <= COLLECTION_RADIUS:
 		action_label = "问兔子"
 		action_ready = true
 		action_tooltip = "点击右下角，请兔子告诉你下一步"
+	elif _nearby_ambient_animal_id() != "" and not _has_nearby_active_task_interaction():
+		action_label = "打招呼" if _nearby_ambient_animal_id() != "rabbit" else "问兔子"
+		action_ready = true
+		action_tooltip = "和附近的小伙伴打个招呼"
 	elif _can_use_q007_side_task() and game_state.can_start_q007():
 		action_label = "捡贝壳"
 		action_ready = player_position.distance_to(Q007_SHELL_POSITION) <= COLLECTION_RADIUS
@@ -1311,10 +1319,6 @@ func _update_interact_button() -> void:
 		action_label = "打招呼"
 		action_ready = true
 		action_tooltip = "靠近小鸟打招呼"
-	elif game_state.is_q004_complete() and player_position.distance_to(HOUSE_POSITION) <= 142.0:
-		action_label = "打招呼"
-		action_ready = true
-		action_tooltip = "去狐狸小屋旁和狐狸打招呼"
 	elif game_state.can_collect_seed():
 		action_label = "收种子"
 		action_ready = player_position.distance_to(SEED_POSITION) <= COLLECTION_RADIUS
@@ -1382,7 +1386,7 @@ func _should_show_interact_button() -> bool:
 		return true
 	if game_state.can_start_q012():
 		return true
-	if player_position.distance_to(_rabbit_position()) <= COLLECTION_RADIUS:
+	if not game_state.is_q012_complete() and player_position.distance_to(_rabbit_position()) <= COLLECTION_RADIUS:
 		return true
 	if game_state.is_q004_complete() and player_position.distance_to(HOUSE_POSITION) <= 142.0:
 		return true
@@ -1410,7 +1414,10 @@ func _should_show_interact_button() -> bool:
 		return true
 	if not game_state.is_complete():
 		return game_state.board_count() < GameState.BOARD_TOTAL
-	return _can_show_pond_area() and player_position.distance_to(POND_RECT.get_center()) <= POND_INTERACTION_RADIUS or player_position.distance_to(turtle_position) <= Q005_TURTLE_INTERACTION_RADIUS and game_state.is_pond_complete()
+	return (
+		(_can_show_pond_area() and player_position.distance_to(POND_RECT.get_center()) <= POND_INTERACTION_RADIUS)
+		or _nearby_ambient_animal_id() != ""
+	)
 
 
 func _nearest_uncollected_board() -> int:
@@ -1888,8 +1895,12 @@ func _try_collect_nearby() -> void:
 			message_color = Color("fff1a8")
 		queue_redraw()
 		return
+	if _nearby_ambient_animal_id() != "" and not _has_nearby_active_task_interaction():
+		_try_nearby_animal_greeting()
+		queue_redraw()
+		return
 
-	if player_position.distance_to(_rabbit_position()) <= COLLECTION_RADIUS:
+	if not game_state.is_q012_complete() and player_position.distance_to(_rabbit_position()) <= COLLECTION_RADIUS:
 		rabbit_dialog_open = true
 		rabbit_help_requested = true
 		rabbit_target_remaining = 6.0
@@ -1931,13 +1942,6 @@ func _try_collect_nearby() -> void:
 	if _can_use_q009_side_task() and game_state.q009_bird_interaction_unlocked() and _try_q009_bird_interaction():
 		queue_redraw()
 		return
-	if _try_fox_interaction():
-		queue_redraw()
-		return
-
-	if _try_turtle_interaction():
-		queue_redraw()
-		return
 
 	if game_state.can_collect_seed():
 		if player_position.distance_to(SEED_POSITION) <= COLLECTION_RADIUS:
@@ -1963,6 +1967,10 @@ func _try_collect_nearby() -> void:
 		else:
 			message = "带着种子到右侧花圃，再按互动键种下。"
 			message_color = Color("fff1a8")
+		queue_redraw()
+		return
+
+	if _try_nearby_animal_greeting():
 		queue_redraw()
 		return
 
@@ -2135,19 +2143,13 @@ func _try_free_plant_interaction() -> bool:
 func _try_turtle_interaction() -> bool:
 	if not game_state.is_pond_complete() or player_position.distance_to(turtle_position) > Q005_TURTLE_INTERACTION_RADIUS:
 		return false
-	message = "乌龟：谢谢你把池塘和花园照料得这么好！"
-	message_color = Color("d9ffd0")
-	_start_collect_sparkles(turtle_position, Color("a9df88"))
-	return true
+	return _show_animal_greeting("turtle", turtle_position, Color("a9df88"))
 
 
 func _try_fox_interaction() -> bool:
 	if not game_state.is_q004_complete() or player_position.distance_to(HOUSE_POSITION) > 142.0:
 		return false
-	message = "狐狸：谢谢你帮我安顿下来！有空来小屋玩吧。"
-	message_color = Color("fff1a8")
-	_start_collect_sparkles(HOUSE_POSITION + Vector2(0, 24), Color("f0ba74"))
-	return true
+	return _show_animal_greeting("fox", HOUSE_POSITION, Color("f0ba74"))
 
 
 func _try_q004_interaction() -> void:
@@ -2239,9 +2241,95 @@ func _try_q009_interaction() -> bool:
 func _try_q009_bird_interaction() -> bool:
 	if player_position.distance_to(Q009_BIRD_POSITION) > Q009_BIRD_INTERACTION_RADIUS:
 		return false
-	message = "小鸟：谢谢你帮我建好鸟屋！"
-	message_color = Color("d9ffd0")
+	return _show_animal_greeting("bird", Q009_BIRD_POSITION, Color("fff1a8"))
+
+
+func _nearby_ambient_animal_id() -> String:
+	var candidate_id := ""
+	var candidate_distance := INF
+	var rabbit_distance := player_position.distance_to(_rabbit_position())
+	if game_state.is_complete() and rabbit_distance <= COLLECTION_RADIUS and AnimalInteraction.ambient_response("rabbit", game_state) != "":
+		candidate_id = "rabbit"
+		candidate_distance = rabbit_distance
+	var fox_distance := player_position.distance_to(HOUSE_POSITION)
+	if fox_distance <= 142.0 and AnimalInteraction.ambient_response("fox", game_state) != "" and fox_distance < candidate_distance:
+		candidate_id = "fox"
+		candidate_distance = fox_distance
+	var turtle_distance := player_position.distance_to(turtle_position)
+	if turtle_distance <= Q005_TURTLE_INTERACTION_RADIUS and AnimalInteraction.ambient_response("turtle", game_state) != "" and turtle_distance < candidate_distance:
+		candidate_id = "turtle"
+		candidate_distance = turtle_distance
+	var bird_distance := player_position.distance_to(Q009_BIRD_POSITION)
+	if bird_distance <= Q009_BIRD_INTERACTION_RADIUS and AnimalInteraction.ambient_response("bird", game_state) != "" and bird_distance < candidate_distance:
+		candidate_id = "bird"
+	return candidate_id
+
+
+func _has_nearby_active_task_interaction() -> bool:
+	if _can_use_q007_side_task() and game_state.can_start_q007() and player_position.distance_to(Q007_SHELL_POSITION) <= COLLECTION_RADIUS:
+		return true
+	if _can_start_q005_stage():
+		if player_position.distance_to(turtle_position) <= Q005_TURTLE_INTERACTION_RADIUS:
+			return true
+		if not game_state.q005_watered and player_position.distance_to(Q005_WATERING_POINT_POSITION) <= Q005_WATERING_RADIUS:
+			return true
+		if game_state.q005_watered and _nearest_uncollected_q005_plant() >= 0:
+			return true
+	if game_state.can_use_free_life() and _nearest_free_plant_id() >= 0:
+		return true
+	if game_state.is_q012_complete() and player_position.distance_to(POND_RECT.get_center()) <= POND_INTERACTION_RADIUS:
+		return true
+	if _can_use_q010_side_task() and game_state.can_start_q010() and _nearest_uncollected_q010_seed() >= 0:
+		return true
+	if game_state.can_start_q004() and (player_position.distance_to(HOUSE_POSITION) <= HOUSE_INTERACTION_RADIUS or _nearest_uncollected_wood() >= 0):
+		return true
+	if _can_use_q009_side_task() and game_state.can_start_q009():
+		if game_state.q009_material_count() == GameState.Q009_MATERIAL_TOTAL:
+			if player_position.distance_to(Q009_BIRDHOUSE_POSITION) <= Q009_BIRDHOUSE_INTERACTION_RADIUS:
+				return true
+		elif _nearest_uncollected_q009_material() >= 0:
+			return true
+	if _can_use_q009_side_task() and game_state.q009_bird_interaction_unlocked() and player_position.distance_to(Q009_BIRD_POSITION) <= Q009_BIRD_INTERACTION_RADIUS:
+		return true
+	if game_state.can_collect_seed() and player_position.distance_to(SEED_POSITION) <= COLLECTION_RADIUS:
+		return true
+	if game_state.can_plant_seed() and player_position.distance_to(FLOWERBED_POSITION) <= FLOWERBED_INTERACTION_RADIUS:
+		return true
+	return not game_state.is_complete() and _nearest_uncollected_board() >= 0
+
+
+func _try_nearby_animal_greeting() -> bool:
+	match _nearby_ambient_animal_id():
+		"rabbit":
+			return _show_animal_greeting("rabbit", _rabbit_position(), Color("d9df9f"))
+		"fox":
+			return _try_fox_interaction()
+		"turtle":
+			return _try_turtle_interaction()
+		"bird":
+			return _try_q009_bird_interaction()
+	return false
+
+
+func _show_animal_greeting(animal_id: String, position: Vector2, sparkle_color: Color) -> bool:
+	var response: String = AnimalInteraction.ambient_response(animal_id, game_state)
+	if response.is_empty():
+		return false
+	if float(animal_interaction_cooldowns.get(animal_id, 0.0)) <= 0.0:
+		message = response
+		message_color = Color("d9ffd0")
+		_start_collect_sparkles(position, sparkle_color)
+		animal_interaction_cooldowns[animal_id] = AnimalInteraction.AMBIENT_REPEAT_COOLDOWN
 	return true
+
+
+func _tick_animal_interaction_cooldowns(delta: float) -> void:
+	for animal_id in animal_interaction_cooldowns.keys():
+		var remaining: float = maxf(float(animal_interaction_cooldowns[animal_id]) - delta, 0.0)
+		if remaining == 0.0:
+			animal_interaction_cooldowns.erase(animal_id)
+		else:
+			animal_interaction_cooldowns[animal_id] = remaining
 
 
 func _try_q010_interaction() -> bool:
@@ -2619,6 +2707,7 @@ func _restart_game() -> void:
 	bridge_repair_remaining = 0.0
 	celebration_remaining = 0.0
 	fox_welcome_remaining = 0.0
+	animal_interaction_cooldowns.clear()
 	dragging_board = -1
 	dragging_pond_stone = -1
 	pond_drag_position = Vector2.ZERO
@@ -2972,6 +3061,7 @@ func _draw() -> void:
 	_draw_interact_button_glow()
 	_draw_hud(font)
 	_draw_touch_hint(font)
+	_draw_message_toast(font)
 	if _is_world_drag_active():
 		_set_world_draw_transform()
 	if dragging_board >= 0:
@@ -3032,6 +3122,23 @@ func _draw_feedback_effects() -> void:
 			var ring_progress := clampf(progress + float(ring_id) * 0.12, 0.0, 1.0)
 			var ring_color := Color(0.89, 0.99, 0.95, ripple_alpha * 0.52)
 			draw_arc(pond_ripple_position, 8.0 + ring_progress * 32.0, 0.0, TAU, 42, ring_color, 1.8)
+
+
+func _draw_message_toast(font: Font) -> void:
+	if not _should_show_hud_message():
+		return
+	var viewport_size := _camera_viewport_size()
+	var font_size := 16 if viewport_size.x >= 900.0 else 15
+	var max_width := maxf(viewport_size.x - 32.0, 200.0)
+	var text_width := font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var toast_width := minf(max_width, maxf(240.0, text_width + 58.0))
+	var toast_height := 48.0
+	var toast_rect := Rect2(Vector2((viewport_size.x - toast_width) * 0.5, 96.0), Vector2(toast_width, toast_height))
+	_draw_soft_panel(toast_rect, Color("fff8e5", 0.97), Color("d5b66e", 0.95), 18, 0.14)
+	var accent := message_color
+	accent.a = 1.0
+	draw_circle(toast_rect.position + Vector2(20, toast_height * 0.5), 5.0, accent)
+	draw_string(font, toast_rect.position + Vector2(34, 30), message, HORIZONTAL_ALIGNMENT_LEFT, toast_width - 48.0, font_size, Color("354d3d"))
 
 
 func _draw_interact_button_glow() -> void:
@@ -3277,6 +3384,10 @@ func _draw_ground_flowers() -> void:
 	if game_state.area_unlocked:
 		flower_positions.append(Vector2(1182, 205))
 		flower_positions.append(Vector2(1182, 584))
+	if game_state.bridge_repaired:
+		# Small blossoms appear on the banks after the crossing is restored.
+		flower_positions.append(Vector2(704, 326))
+		flower_positions.append(Vector2(934, 425))
 	var flower_colors := [Color("f2a08e"), Color("fff0bd"), Color("c4e8ee"), Color("f2c879")]
 	for cluster_id in range(flower_positions.size()):
 		var cluster_position: Vector2 = flower_positions[cluster_id]
@@ -3440,7 +3551,7 @@ func _draw_seed_area(font: Font) -> void:
 		return
 	_draw_garden_soil(game_state.seed_planted)
 	if game_state.seed_planted:
-		if not SceneArt.draw_optional(self, "plant_seedling", FLOWERBED_POSITION + Vector2(0, 18)):
+		if not _draw_optional_plant_sway("plant_seedling", FLOWERBED_POSITION + Vector2(0, 18), 0.7, 0.018):
 			var seedling_sway := sin(animation_time * 1.45 + 0.7) * 2.2
 			var stem_base := FLOWERBED_POSITION + Vector2(0, 18)
 			var stem_joint := FLOWERBED_POSITION + Vector2(seedling_sway * 0.35, 2)
@@ -3464,6 +3575,7 @@ func _draw_pond_area(font: Font) -> void:
 	if not _can_show_pond_area():
 		return
 	SceneArt.draw_centered(self, SceneArt.NATURAL_POND, POND_RECT.get_center(), SceneArt.POND_SIZE)
+	_draw_pond_water_motion()
 	if dragging_pond_stone >= 0:
 		var placement_glow := PackedVector2Array(POND_PLACEMENT_POLYGON)
 		placement_glow.append(placement_glow[0])
@@ -3499,6 +3611,30 @@ func _draw_pond_area(font: Font) -> void:
 			var pulse := 0.5 + sin(animation_time * 5.0) * 0.5
 			draw_circle(pond_drag_position, 13.0 + pulse * 4.0, Color(0.70, 0.96, 0.93, 0.17))
 			draw_arc(pond_drag_position, 16.0 + pulse * 4.0, 0.0, TAU, 28, Color(0.87, 1.0, 0.96, 0.82), 2.2)
+
+
+func _draw_pond_water_motion() -> void:
+	# Two quiet, offset ripple loops add motion to the existing painted water.
+	# They stay inside the pond and do not participate in placement or collision.
+	for ripple_id in range(POND_RIPPLE_OFFSETS.size()):
+		var phase := fposmod(animation_time * 0.20 + float(ripple_id) * 0.47, 1.0)
+		var radius := 5.0 + phase * 12.0
+		var alpha := (1.0 - phase) * (0.14 if game_state.is_pond_complete() else 0.10)
+		draw_arc(POND_RECT.get_center() + POND_RIPPLE_OFFSETS[ripple_id], radius, 0.0, TAU, 28, Color(0.88, 1.0, 0.94, alpha), 1.15, true)
+
+
+func _draw_optional_plant_sway(
+	key: String, world_ground: Vector2, phase: float, angle_strength: float, scale_factor := 1.0
+) -> bool:
+	# Rotate the existing sprite around its registered ground anchor. The planted
+	# point remains fixed and world collision geometry is untouched.
+	var angle := sin(animation_time * 0.82 + phase) * angle_strength
+	draw_set_transform(_world_to_screen(world_ground), angle, Vector2.ONE * _camera_zoom_scale())
+	var drawn := SceneArt.draw_optional(self, key, Vector2.ZERO, Color.WHITE, scale_factor)
+	_restore_world_draw_transform()
+	return drawn
+
+
 func _draw_q004_area(font: Font) -> void:
 	if not game_state.seed_planted:
 		return
@@ -3985,7 +4121,13 @@ func _draw_q008_path_paver_at(position: Vector2, material_id: int, lifted: bool)
 func _draw_q005_plant_at(position: Vector2, grown: bool, appearance_unlocked := false, wilted := false, growth_scale := 1.0) -> void:
 	var state := "seedling" if wilted else ("harvested" if grown else ("growing" if growth_scale < 0.99 else "flowering"))
 	var key := "plant_" + state + ("_unlocked" if appearance_unlocked and state in ["harvested", "flowering"] else "")
-	if SceneArt.draw_optional(self, key, position + Vector2(0, 12), Color.WHITE, growth_scale):
+	var flower_sways := not wilted and state in ["growing", "flowering"]
+	var drawn := false
+	if flower_sways:
+		drawn = _draw_optional_plant_sway(key, position + Vector2(0, 12), position.x * 0.017, 0.014, growth_scale)
+	else:
+		drawn = SceneArt.draw_optional(self, key, position + Vector2(0, 12), Color.WHITE, growth_scale)
+	if drawn:
 		return
 	var stem_color := Color("8a9866") if wilted else Color("4f9e55")
 	if wilted:
