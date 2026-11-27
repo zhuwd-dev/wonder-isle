@@ -52,15 +52,17 @@ def main() -> int:
                 launch["executable_path"] = chromium
             browser = playwright.chromium.launch(**launch)
             for width, height in ((844, 390), (932, 430)):
-                context = browser.new_context(
-                    viewport={"width": width, "height": height},
-                    device_scale_factor=1,
-                    is_mobile=True,
-                    has_touch=True,
-                    service_workers="block",
-                    record_video_dir=str(artifacts / "video"),
-                    record_video_size={"width": width, "height": height},
-                )
+                context_options: dict[str, object] = {
+                    "viewport": {"width": width, "height": height},
+                    "device_scale_factor": 1,
+                    "is_mobile": True,
+                    "has_touch": True,
+                    "service_workers": "block",
+                }
+                if os.environ.get("Q006_RECORD_VIDEO", "").lower() in {"1", "true", "yes"}:
+                    context_options["record_video_dir"] = str(artifacts / "video")
+                    context_options["record_video_size"] = {"width": width, "height": height}
+                context = browser.new_context(**context_options)
                 page = context.new_page()
                 errors: list[str] = []
                 page.on("console", lambda message: errors.append(f"console {message.type}: {message.text}") if message.type == "error" else None)
@@ -166,9 +168,10 @@ def main() -> int:
                     raise AssertionError(f"{width}x{height}: browser errors: {errors}")
                 passed.append(f"{width}x{height}: invalid protected drop and multi-touch retain placement")
                 page.screenshot(path=str(artifacts / f"q006-touch-{width}x{height}-final.png"), full_page=True)
-                video_path = page.video.path()
+                video_path = page.video.path() if page.video is not None else None
                 context.close()
-                shutil.copy2(video_path, artifacts / f"q006-touch-{width}x{height}.webm")
+                if video_path:
+                    shutil.copy2(video_path, artifacts / f"q006-touch-{width}x{height}.webm")
             browser.close()
     finally:
         server.shutdown()
