@@ -22,6 +22,13 @@ const LOW_HURDLE_RADIUS := 25.0
 const HIGH_LOG_RADIUS := 23.0
 const JUMP_CLEARANCE := 18.0
 const CHECKPOINT_RADIUS := 42.0
+const SWEEP_BAR_LENGTH := 100.0
+const SWEEP_BAR_RADIUS := 9.0
+const SWEEP_PLAYER_RADIUS := 10.0
+const SWEEP_HIT_SLOW_SECONDS := 0.72
+const RAINBOW_BOOST_SECONDS := 1.35
+const MUD_LONG_RADIUS := 38.0
+const MUD_SHORT_RADIUS := 17.0
 
 const INK := Color("294438")
 const CREAM := Color("fff7df")
@@ -75,6 +82,12 @@ var stars_collected := [false, false, false, false, false]
 var feedback_player: AudioStreamPlayer
 var feedback_cooldown := 0.0
 var countdown_digit := 0
+var sweep_bar_angle := 0.0
+var sweep_hit_slow_remaining := 0.0
+var sweep_hit_cooldown := 0.0
+var rainbow_boost_remaining := 0.0
+var rainbow_boost_ready := true
+var mud_visual_points := PackedVector2Array()
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -213,6 +226,13 @@ func _physics_process(delta: float) -> void:
 		return
 	animation_clock += delta
 	checkpoint_hint_time = maxf(0.0, checkpoint_hint_time - delta)
+	if screen == Screen.RACE:
+		# Deterministic, delta-driven obstacle motion keeps the first race readable
+		# and makes browser tests reproducible across frame rates.
+		sweep_bar_angle = sin(animation_clock * 1.15) * 1.45
+		sweep_hit_slow_remaining = maxf(0.0, sweep_hit_slow_remaining - delta)
+		sweep_hit_cooldown = maxf(0.0, sweep_hit_cooldown - delta)
+		rainbow_boost_remaining = maxf(0.0, rainbow_boost_remaining - delta)
 	if screen == Screen.FINISH:
 		celebration_time += delta
 		_emit_test_telemetry(delta)
@@ -231,15 +251,28 @@ func _physics_process(delta: float) -> void:
 	if direction != Vector2.ZERO:
 		# Bound a single movement step so a stalled frame cannot tunnel through
 		# a narrow obstacle or skip an ordered checkpoint.
-		var next_position := player_position + direction * MOVE_SPEED * minf(delta, 0.04)
+		var speed_factor := 0.68 if sweep_hit_slow_remaining > 0.0 else 1.0
+		if _is_in_mud(player_position):
+			speed_factor = minf(speed_factor, 0.62)
+		if rainbow_boost_remaining > 0.0:
+			speed_factor = 1.22
+		var next_position := player_position + direction * MOVE_SPEED * speed_factor * minf(delta, 0.04)
 		if screen == Screen.RACE:
 			next_position = _constrain_to_race_route(next_position)
 			if _blocked_by_obstacle(next_position, player_position):
 				message = "高木桩挡住啦，从右侧绕过去。" if next_position.distance_to(_high_log_position()) < HIGH_LOG_RADIUS else "矮木栏挡住啦，按跳跃越过去。"
 				_play_feedback(260.0, 0.08, 0.7)
 				next_position = player_position
+			elif _sweep_bar_blocks(next_position):
+				next_position = player_position
+				if sweep_hit_cooldown <= 0.0:
+					sweep_hit_slow_remaining = SWEEP_HIT_SLOW_SECONDS
+					sweep_hit_cooldown = 0.85
+					message = "木杆轻轻碰到啦，等它转过去再冲！"
+					_play_feedback(300.0, 0.08, 0.7)
 		player_position = next_position
 	if screen == Screen.RACE:
+		_update_rainbow_boost()
 		if test_telemetry_enabled and jump_motion.active:
 			test_airborne_distance += player_position.distance_to(last_player_position)
 		jump_motion.advance(delta)
@@ -409,6 +442,10 @@ func _start_race() -> void:
 	checkpoint_index = 0
 	route_segment = 0
 	stars_collected = [false, false, false, false, false]
+	sweep_hit_slow_remaining = 0.0
+	sweep_hit_cooldown = 0.0
+	rainbow_boost_remaining = 0.0
+	rainbow_boost_ready = true
 	test_airborne_distance = 0.0
 	test_peak_jump_height = 0.0
 	race_checkpoint = _race_start_position()
@@ -615,6 +652,64 @@ func _low_hurdle_position() -> Vector2:
 func _high_log_position() -> Vector2:
 	return _race_points()[18] + Vector2(-14, 8)
 
+func _sweep_bar_position() -> Vector2:
+	return _race_points()[14]
+
+func _sweep_bar_pivot() -> Vector2:
+	var points := _race_points()
+	var tangent := (points[15] - points[13]).normalized()
+	return _sweep_bar_position() + tangent.orthogonal() * 58.0
+
+func _sweep_bar_axis() -> Vector2:
+	var points := _race_points()
+	var tangent := (points[15] - points[13]).normalized()
+	return tangent.rotated(sweep_bar_angle)
+
+func _sweep_bar_blocks(position: Vector2) -> bool:
+	if screen != Screen.RACE or jump_motion.height() >= JUMP_CLEARANCE:
+		return false
+	var center := _sweep_bar_pivot()
+	var axis := _sweep_bar_axis()
+	var half_length := SWEEP_BAR_LENGTH * 0.5
+	var start := center - axis * half_length
+	var finish := center + axis * half_length
+	var segment := finish - start
+	var t := clampf((position - start).dot(segment) / maxf(segment.length_squared(), 0.001), 0.0, 1.0)
+	var closest := start + segment * t
+	return position.distance_to(closest) <= SWEEP_BAR_RADIUS + SWEEP_PLAYER_RADIUS
+
+func _rainbow_boost_position() -> Vector2:
+	return _race_points()[7]
+
+func _mud_patch_position() -> Vector2:
+	return _race_points()[9]
+
+func _mud_patch_angle() -> float:
+	var points := _race_points()
+	return (points[10] - points[8]).angle()
+
+func _rebuild_mud_visual_points() -> void:
+	mud_visual_points.clear()
+	var center := _mud_patch_position() + PLAYER_FOOT
+	for vertex in range(24):
+		var angle := TAU * float(vertex) / 24.0
+		var local := Vector2(cos(angle) * MUD_LONG_RADIUS, sin(angle) * MUD_SHORT_RADIUS).rotated(_mud_patch_angle())
+		mud_visual_points.append(center + local)
+
+func _is_in_mud(position: Vector2) -> bool:
+	var local := (position - _mud_patch_position()).rotated(-_mud_patch_angle())
+	var normalized := Vector2(local.x / MUD_LONG_RADIUS, local.y / MUD_SHORT_RADIUS)
+	return normalized.length_squared() <= 1.0
+
+func _update_rainbow_boost() -> void:
+	if not rainbow_boost_ready:
+		return
+	if player_position.distance_to(_rainbow_boost_position()) <= 18.0:
+		rainbow_boost_ready = false
+		rainbow_boost_remaining = RAINBOW_BOOST_SECONDS
+		message = "踩到彩虹风！向前加速啦！"
+		_play_feedback(820.0, 0.12)
+
 func _checkpoint_positions() -> Array[Vector2]:
 	var points := _race_points()
 	return [points[10], points[21]]
@@ -713,6 +808,7 @@ func _update_world_layout(view: Vector2) -> void:
 		if screen != Screen.HUB:
 			race_checkpoint.x += shift
 	world_offset = Vector2(view.x * 0.5 - world_width * world_scale * 0.5, 0.0)
+	_rebuild_mud_visual_points()
 
 func _draw() -> void:
 	var view := get_viewport_rect().size
@@ -815,6 +911,13 @@ func _draw_race() -> void:
 				var angle := -PI * 0.5 + float(vertex) * PI / 5.0
 				vertices.append(star + Vector2(cos(angle), sin(angle)) * radius)
 			draw_colored_polygon(vertices, Color("ffdf79"))
+	var mud_center := _mud_patch_position() + PLAYER_FOOT
+	if mud_visual_points.size() >= 3:
+		draw_colored_polygon(mud_visual_points, Color("98744f", 0.76))
+	var mud_angle := _mud_patch_angle()
+	draw_circle(mud_center + Vector2(-15, -4).rotated(mud_angle), 4.0, Color("c8b58c"))
+	draw_circle(mud_center + Vector2(7, 5).rotated(mud_angle), 4.0, Color("c8b58c"))
+	draw_circle(mud_center + Vector2(22, -2).rotated(mud_angle), 4.0, Color("c8b58c"))
 	var hurdle := _low_hurdle_position() + PLAYER_FOOT
 	_draw_shadow(hurdle + Vector2(0, 12), Vector2(32, 10))
 	var route := _race_points()
@@ -827,6 +930,22 @@ func _draw_race() -> void:
 	var high := _high_log_position() + PLAYER_FOOT
 	_draw_rounded_rect(Rect2(high + Vector2(-39, -61), Vector2(78, 22)), Color("fff7df"), Color("d8bc71"), 10)
 	_draw_text_center("右侧绕行 →", high + Vector2(-39, -45), 13, INK, 78)
+	var sweep_center := _sweep_bar_position() + PLAYER_FOOT
+	var sweep_pivot := _sweep_bar_pivot() + PLAYER_FOOT
+	_draw_shadow(sweep_center + Vector2(0, 13), Vector2(34, 9))
+	var sweep_axis := _sweep_bar_axis() * (SWEEP_BAR_LENGTH * 0.5)
+	draw_circle(sweep_pivot, 10.0, Color("7c5635"))
+	draw_line(sweep_pivot - sweep_axis, sweep_pivot + sweep_axis, Color("795333"), 13.0, true)
+	draw_line(sweep_pivot - sweep_axis + Vector2(0, -2), sweep_pivot + sweep_axis + Vector2(0, -2), Color("d9a66a"), 5.0, true)
+	for end_point in [sweep_pivot - sweep_axis, sweep_pivot + sweep_axis]:
+		draw_circle(end_point, 7.0, Color("e8c58a"))
+	_draw_rounded_rect(Rect2(sweep_center + Vector2(-44, -54), Vector2(88, 21)), Color("fff7df"), Color("d8bc71"), 9.0)
+	_draw_text_center("等木杆转开", sweep_center + Vector2(-44, -39), 12, INK, 88)
+	var boost := _rainbow_boost_position() + PLAYER_FOOT
+	for stripe in range(4):
+		draw_line(boost + Vector2(-27 + stripe * 15, -9), boost + Vector2(-19 + stripe * 15, 9), [Color("e77e79"), Color("efbf5b"), Color("79b877"), Color("75a8d3")][stripe], 6.0, true)
+	_draw_rounded_rect(Rect2(mud_center + Vector2(-32, -46), Vector2(64, 19)), Color("fff7df"), Color("d8bc71"), 8)
+	_draw_text_center("泥地会变慢", mud_center + Vector2(-32, -32), 11, INK, 64)
 
 func _draw_race_front() -> void:
 	var obstacle_center := _high_log_position() + PLAYER_FOOT
@@ -923,6 +1042,10 @@ func _draw_ui(view: Vector2) -> void:
 	if screen == Screen.RACE:
 		_draw_rounded_rect(Rect2(Vector2(16, 98) * scale_factor, Vector2(152, 43) * scale_factor), Color("fff7df", 0.88), Color("b8cc9a"), 15.0 * scale_factor)
 		_draw_text("检查点 %d/2" % checkpoint_index, Vector2(31, 126) * scale_factor, roundi(15 * scale_factor), INK)
+	if screen == Screen.RACE and rainbow_boost_remaining > 0.0:
+		var boost_rect := Rect2(Vector2(output_size.x * 0.5 - 93.0, 86.0) * scale_factor, Vector2(186.0, 36.0) * scale_factor)
+		_draw_rounded_rect(boost_rect, Color("fff4ca", 0.94), Color("e7b853"), 14.0 * scale_factor)
+		_draw_text_center("彩虹加速！", boost_rect.position + Vector2(0, 24.0 * scale_factor), roundi(17 * scale_factor), INK, boost_rect.size.x)
 	if screen == Screen.RACE and checkpoint_hint_time > 0.0:
 		var toast := Rect2(Vector2(output_size.x * 0.5 - 108.0, output_size.y * 0.23) * scale_factor, Vector2(216.0, 43.0) * scale_factor)
 		_draw_rounded_rect(toast, Color("fff7df", 0.96), Color("9dca84"), 18.0 * scale_factor)

@@ -170,6 +170,10 @@ def main() -> int:
     godot_bin = os.environ.get(
         "GODOT_BIN", "/tmp/wonder-isle-godot-4.7.2/Godot_v4.7.2-stable_linux.x86_64"
     )
+    race_video = None
+    race_page_started_at: float | None = None
+    race_start_offset: float | None = None
+    race_video_duration: float | None = None
 
     try:
         with sync_playwright() as playwright:
@@ -178,7 +182,17 @@ def main() -> int:
             if chromium_path:
                 launch_options["executable_path"] = chromium_path
             browser = playwright.chromium.launch(**launch_options)
-            context = browser.new_context(viewport={"width": 1280, "height": 720}, device_scale_factor=1, service_workers="block")
+            video_dir_value = os.environ.get("WEB_TEST_VIDEO_DIR", "").strip()
+            context_options: dict[str, object] = {
+                "viewport": {"width": 1280, "height": 720},
+                "device_scale_factor": 1,
+                "service_workers": "block",
+            }
+            if video_dir_value:
+                Path(video_dir_value).mkdir(parents=True, exist_ok=True)
+                context_options["record_video_dir"] = video_dir_value
+                context_options["record_video_size"] = {"width": 844, "height": 390}
+            context = browser.new_context(**context_options)
             try:
                 page = context.new_page()
                 page.on(
@@ -313,6 +327,9 @@ def main() -> int:
 
                 # Use a fresh engine instance at desktop size for deterministic game input.
                 page = context.new_page()
+                if video_dir_value:
+                    race_video = page.video
+                    race_page_started_at = time.monotonic()
                 navigator = Navigator(page, index_html)
                 page.on(
                     "console",
@@ -747,6 +764,8 @@ def main() -> int:
                                  (1072, 239), (1030, 204), (1004, 172), (1015, 148),
                                  (1050, 124), (1068, 111), (1100, 84)):
                         state = walk_competition_to((offset_x + x, y))
+                        if x == 650:
+                            page.screenshot(path=str(artifact_dir / "web-r01-rotating-sweeper-mobile.png"), full_page=True)
                         if x == 790:
                             mark_race_stage("high_log_passed", state)
                     if state["checkpoint_index"] != 2:
@@ -757,6 +776,9 @@ def main() -> int:
                     page.screenshot(path=str(artifact_dir / "web-v21-r01-finish-mobile.png"), full_page=True)
                     mark_race_stage("finish", state)
                     race_wall_total = time.monotonic() - race_metrics["wall_start"]
+                    if race_page_started_at is not None and race_metrics["wall_start"] is not None:
+                        race_start_offset = max(0.0, float(race_metrics["wall_start"]) - race_page_started_at)
+                        race_video_duration = race_wall_total
                     result["r01_timing_diagnostics"] = {
                         "clock_type": "game_seconds is RaceClock monotonic elapsed time; wall_seconds uses Python monotonic time",
                         "race_wall_seconds": round(race_wall_total, 3),
@@ -808,6 +830,11 @@ def main() -> int:
                         "competition_hub_1630x870": str(artifact_dir / "web-v20-competition-hub-1630x870.png"),
                     }
                     result.update(competition_screenshots)
+
+                if os.environ.get("WEB_TEST_RACE_ONLY", "").lower() in {"1", "true", "yes"}:
+                    result["r01_touch_video"] = str(artifact_dir / "r01-full-touch-race.webm") if video_dir_value else "not_recorded"
+                    print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
+                    return 0
 
                 with tempfile.TemporaryDirectory(prefix="wonder-isle-seed-planted-") as temp_dir:
                     fixture_path = Path(temp_dir) / "seed-planted-save.json"
@@ -1242,6 +1269,18 @@ def main() -> int:
                 failure_page.close()
             finally:
                 context.close()
+                if video_dir_value and race_video is not None:
+                    raw_video = Path(race_video.path())
+                    output_video = artifact_dir / "r01-full-touch-race.webm"
+                    if race_start_offset is not None and race_video_duration is not None:
+                        subprocess.run(
+                            ["ffmpeg", "-y", "-ss", str(race_start_offset), "-i", str(raw_video), "-t", str(race_video_duration), "-c", "copy", str(output_video)],
+                            check=True,
+                            capture_output=True,
+                            text=True,
+                        )
+                    else:
+                        race_video.save_as(str(output_video))
                 browser.close()
     finally:
         server.shutdown()

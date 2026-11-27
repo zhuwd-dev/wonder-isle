@@ -81,6 +81,23 @@ func _run() -> void:
 	var high_log: Vector2 = session.call("_high_log_position")
 	_expect(session.call("_blocked_by_obstacle", high_log, session.get("player_position")), "jumping does not disable high-log collision")
 	jump.active = false
+	session.set("screen", 2)
+	session.set("sweep_bar_angle", 0.0)
+	var sweep_center: Vector2 = session.call("_sweep_bar_position")
+	_expect(not session.call("_sweep_bar_blocks", sweep_center), "rotating sweep leaves a clear timing window through the center")
+	session.set("sweep_bar_angle", PI * 0.5)
+	_expect(session.call("_sweep_bar_blocks", sweep_center), "sweeping bar blocks the center while crossing the road")
+	jump.start()
+	jump.advance(jump.duration * 0.5)
+	_expect(not session.call("_sweep_bar_blocks", sweep_center), "jumping clears the rotating sweep")
+	jump.active = false
+	var mud_center: Vector2 = session.call("_mud_patch_position")
+	var mud_side := Vector2.RIGHT.rotated(float(session.call("_mud_patch_angle"))).orthogonal()
+	_expect(session.call("_is_in_mud", mud_center), "mud patch slows runners who choose the direct line")
+	_expect(not session.call("_is_in_mud", mud_center + mud_side * 26.0), "mud patch keeps a dry edge for players who steer around it")
+	session.set("player_position", session.call("_rainbow_boost_position"))
+	session.call("_update_rainbow_boost")
+	_expect(session.get("rainbow_boost_remaining") > 1.0 and not session.get("rainbow_boost_ready"), "rainbow strip grants a time-limited speed boost once per run")
 	var cp: Vector2 = session.call("_checkpoint_positions")[0]
 	var cp_direction := (route[11] - route[9]).normalized()
 	session.set("last_player_position", cp - cp_direction * 4.0)
