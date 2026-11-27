@@ -231,6 +231,26 @@ def main() -> int:
                 )
                 snap("web-q007-shell-collected.png")
 
+                # Keep future optional pickups reachable. Decorations already
+                # placed during Q006 must be rejected if dragged over a bird
+                # material or an uncollected seed, then remain at their old
+                # saved location without losing the item.
+                pre_guard_state = navigator.position()
+                saved_decor_position = pre_guard_state["test_save_data"]["q006_decor_positions"][0]
+                page.mouse.click(950, 50)
+                page.wait_for_timeout(350)
+                for target, label in (((240, 570), "branch pickup"), ((550, 300), "blue seed")):
+                    drag(tuple(saved_decor_position), target, "web-q006-protected-target-preview.png")
+                    guard_save = verify(
+                        lambda save, original=saved_decor_position: save.get("q006_decor_positions", [None])[0] == original,
+                        f"Q006 invalid drop over {label} keeps decoration in its original position",
+                    )
+                    if guard_save.get("q006_decor_inventory", [None])[0] is not False:
+                        raise AssertionError(f"Rejected {label} drop unexpectedly removed the placed decoration")
+                page.mouse.click(950, 50)
+                page.wait_for_timeout(350)
+                snap("web-q006-protected-pickups-remain-clear.png")
+
                 # Return across the bridge and gather all birdhouse materials.
                 # Move north onto the bridge deck, cross to the west bank, then
                 # head south to the rope on the cottage side of the river.

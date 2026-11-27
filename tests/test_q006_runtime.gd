@@ -49,6 +49,11 @@ func _run() -> void:
 	for decor_id in range(3):
 		var scenic_spot: Vector2 = main.Q006_DECOR_SUGGESTIONS[decor_id][0]
 		_expect(main._q006_decor_drop_is_valid(decor_id, scenic_spot), "each decoration should have a clear suggested spot suited to its garden role")
+	for material_position in main.Q009_MATERIAL_POSITIONS:
+		_expect(not main._q006_decor_drop_is_valid(0, material_position), "free decoration must preserve each optional birdhouse material pickup")
+	for seed_position in main.Q010_SEED_POSITIONS:
+		_expect(not main._q006_decor_drop_is_valid(0, seed_position), "free decoration must preserve each optional seed pickup")
+	_expect(not main._q006_decor_drop_is_valid(0, main.Q009_BIRDHOUSE_POSITION), "free decoration must keep the birdhouse delivery space open")
 	_expect(main._q006_decor_drop_is_valid(0, Vector2(410, 472)), "the fence must be placeable beside the cottage")
 	_expect(main._q006_decor_drop_is_valid(2, Vector2(642, 430)), "the lantern must be placeable beside the footpath while leaving the bridge approach open")
 	_expect(not main._q006_decor_drop_is_valid(0, main.HOUSE_POSITION), "a decoration must not cover the cottage")

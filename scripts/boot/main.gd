@@ -260,6 +260,8 @@ var q006_decor_drag_from_slot := -1
 var q006_decor_drag_position := Vector2.ZERO
 var q006_decor_drag_start_screen_position := Vector2.ZERO
 var q006_decor_drag_moved := false
+var q006_left_grass_polygon := PackedVector2Array(Q006_DECOR_LEFT_ISLAND_POLYGON)
+var q006_right_grass_polygon := PackedVector2Array(Q006_DECOR_RIGHT_ISLAND_POLYGON)
 var dragging_q008_path := -1
 var q008_path_drag_position := Vector2.ZERO
 var dragging_q011_item := -1
@@ -2574,8 +2576,8 @@ func _q006_decor_rect(decor_id: int) -> Rect2:
 func _q006_decor_drop_is_valid(decor_id: int, position: Vector2) -> bool:
 	if decor_id < 0 or decor_id >= GameState.Q006_DECOR_TOTAL:
 		return false
-	var on_left_grass := Q006_DECOR_LEFT_BOUNDS.grow(-16.0).has_point(position) and Geometry2D.is_point_in_polygon(position, PackedVector2Array(Q006_DECOR_LEFT_ISLAND_POLYGON))
-	var on_right_grass := Q006_DECOR_RIGHT_BOUNDS.grow(-14.0).has_point(position) and Geometry2D.is_point_in_polygon(position, PackedVector2Array(Q006_DECOR_RIGHT_ISLAND_POLYGON))
+	var on_left_grass := Q006_DECOR_LEFT_BOUNDS.grow(-16.0).has_point(position) and Geometry2D.is_point_in_polygon(position, q006_left_grass_polygon)
+	var on_right_grass := Q006_DECOR_RIGHT_BOUNDS.grow(-14.0).has_point(position) and Geometry2D.is_point_in_polygon(position, q006_right_grass_polygon)
 	if not on_left_grass and not on_right_grass:
 		return false
 	if position.distance_to(COMPETITION_GATE_POSITION) < 55.0:
@@ -2596,6 +2598,26 @@ func _q006_decor_drop_is_valid(decor_id: int, position: Vector2) -> bool:
 		return false
 	if position.distance_to(Q007_REWARD_POSITION) < 40.0:
 		return false
+	# Keep uncollected optional-task objects clear so decorations cannot hide
+	# them or make their interaction radius awkward to reach.
+	for material_id in range(GameState.Q009_MATERIAL_TOTAL):
+		if not game_state.q009_materials_collected[material_id] and position.distance_to(Q009_MATERIAL_POSITIONS[material_id]) < 42.0:
+			return false
+	for seed_id in range(GameState.Q010_SEED_TOTAL):
+		if not game_state.q010_seeds_collected[seed_id] and position.distance_to(Q010_SEED_POSITIONS[seed_id]) < 42.0:
+			return false
+	if (
+		_can_use_q009_side_task()
+		and game_state.can_start_q009()
+		and game_state.q009_material_count() == GameState.Q009_MATERIAL_TOTAL
+		and position.distance_to(Q009_BIRDHOUSE_POSITION) < Q009_BIRDHOUSE_INTERACTION_RADIUS + 30.0
+	):
+		return false
+	if game_state.is_q009_complete() and position.distance_to(Q009_BIRD_POSITION) < 54.0:
+		return false
+	for slot_id in range(GameState.Q011_ITEM_TOTAL):
+		if game_state.q011_slot_occupants[slot_id] >= 0 and position.distance_to(Q011_SLOT_RECTS[slot_id].get_center()) < 44.0:
+			return false
 	for obstacle in SceneArt.BACKGROUND_OBSTACLES:
 		if position.distance_to(obstacle["center"]) < float(obstacle["radius"]) + 28.0:
 			return false
